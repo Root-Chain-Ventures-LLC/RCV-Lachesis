@@ -262,9 +262,15 @@ Any OpenID Connect provider works. Register Lachesis as a **confidential client*
 | Setting | Value |
 |---|---|
 | Redirect URI | `LACHESIS_BASE_URL` + `/auth/oidc/callback`, for example `https://lachesis.example.com/auth/oidc/callback` |
-| Scopes | `openid profile email groups` |
+| Scopes | `openid profile email`, plus `groups` when the provider offers it; see the Scopes setting |
 | ID token signature | RS256, RS384, RS512, ES256/384/512 or PS256/384/512 (never HMAC) |
 | Groups | the user's groups in the **ID token**, as an array of strings (or one string), under the claim named by `LACHESIS_OIDC_GROUPS_CLAIM` (default `groups`) |
+
+**Scopes.** By default Lachesis asks for `openid profile email` and adds `groups` only when the provider's discovery
+document lists it in `scopes_supported` (or has no `scopes_supported` at all). Set `LACHESIS_OIDC_SCOPES` (or the
+Scopes field on the Settings page) to replace that list, separated by spaces or commas; `openid` is always included.
+The **Test** button shows the scopes that will be requested. If the provider refuses a scope, the sign-in page names
+the provider's error code and reference code, and the server log has the provider's own wording.
 
 Then set, in `.env`:
 
@@ -289,7 +295,7 @@ LACHESIS_OIDC_ROLE_MAP=admins=admin,netops=operator,readers=viewer
   accounts below keep working.
 
 **Who may change it, and what ends.** Changing the provider needs the **break-glass (local) administrator**
-signed in within the last 10 minutes: the issuer, client id, client secret, groups claim, switching it on, or a
+signed in within the last 10 minutes: the issuer, client id, client secret, groups claim, scopes, switching it on, or a
 role map that maps any group to administrator. Role-map entries for operator or viewer need no step-up. An administrator who signed in through single sign-on gets
 `403 step_up_required` (the page tells them to use the break-glass account), so a compromised provider cannot
 make itself permanent. Switching it off, and role maps without an administrator entry, are open to any
@@ -297,7 +303,7 @@ administrator. A new issuer or client id needs the client secret entered again i
 secret belongs to the previous provider and is deleted, never sent to another. A single sign-on account counts
 only under the issuer in force: sessions and API tokens of accounts from any other issuer are refused (and all of
 them while single sign-on is off); the Users page shows each account's issuer and offers "Disable all accounts of
-other issuers". A change of the role map or groups claim signs everyone out of single sign-on and their API tokens
+other issuers". A change of the scopes alone signs nobody out. A change of the role map or groups claim signs everyone out of single sign-on and their API tokens
 wait until their owners sign in again.
 
 **Recovery: `lachesis sso reset --yes`.** If a wrong issuer, client secret or role map locks people out and no
@@ -314,6 +320,32 @@ administrator remains. It removes every `oidc_*` setting and the stored client s
 progress, and writes a `settings.sso_reset` audit row. Local accounts and sessions are not touched. If
 `LACHESIS_OIDC_*` variables are set in `.env`, they keep managing single sign-on: remove them and restart. Then sign in
 with a local administrator and set single sign-on up again.
+
+#### Microsoft Entra ID
+
+Entra needs a few settings that differ from the table above. This section is limited to what Microsoft's
+documentation (Microsoft Learn, read 2026-12) says.
+
+- Register a web application at Entra with Lachesis's redirect address (`LACHESIS_BASE_URL` + `/auth/oidc/callback`).
+  The issuer is the v2.0 one, for example `https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0`
+  (that GUID is the documentation placeholder; use your own tenant id).
+- **There is no `groups` scope.** Microsoft documents `openid`, `email`, `profile` and `offline_access` as its OpenID
+  Connect scopes. Lachesis leaves `groups` out when the provider's discovery document lists scopes without it, so
+  leave the Scopes setting empty. (Asking for a scope the provider does not know fails the whole sign-in; the page
+  then names the provider's error code and reference code, for example `AADSTS650053`.)
+- **Preferred: app roles.** Define app roles on the app registration with allowed member types Users/Groups, assign
+  users or groups to them, and Entra puts the assigned roles in a `roles` claim of the token. Set the groups claim to
+  `roles` (`LACHESIS_OIDC_GROUPS_CLAIM=roles`) and key the role map by the app role **value**. Microsoft's guidance
+  is that app roles are not subject to the groups limit below. Define a baseline role with no elevated rights, as
+  Microsoft advises, and expect a user with no assignment to be refused ("No access").
+- **Alternative: group object IDs.** Add a groups claim under the app registration's Token configuration
+  (optional claims). By default it carries group **object IDs**, so key the role map by object ID
+  (`00000000-0000-0000-0000-000000000000=admin`) and leave the groups claim at `groups`.
+- **Groups overage.** For a JWT, Entra emits at most 200 group IDs. A user who is in more groups gets no `groups`
+  claim at all, and the token carries a pointer (`_claim_names`) instead. Lachesis does not follow the pointer: it
+  sees no groups and refuses the sign-in as "No access". Avoid this by using app roles, or by choosing "Groups
+  assigned to the application" in the groups claim (it needs groups assigned to the enterprise application, which
+  Microsoft says requires at least a P1 license; only direct members of an assigned group are included).
 
 ### 7.3 Local accounts (break-glass)
 
