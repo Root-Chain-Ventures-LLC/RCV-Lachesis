@@ -54,11 +54,11 @@ A UniFi OS console is selected with the controller type `UniFi OS` (`platform: u
 
 | Secret | Use |
 |---|---|
-| `username` + `password` | A local controller account. The adapter logs in when the session starts and logs out when it closes. |
+| `username` + `password` | A local controller account. On a Network Server the adapter logs in when the session starts and logs out when it closes. On a UniFi OS console it signs in once and **reuses the console session across operations** (see Sessions and logins). |
 | `api_key` | A UniFi OS console API key (Network > Integrations > Create New API Key), sent as `X-API-KEY`. |
 
 Give Lachesis its own **local** account: no UI/cloud sign-in, MFA off (a cookie login cannot answer a second factor), no
-remote access. Role: Administrator on the one site. **Prefer an API key on a UniFi OS console** (below: the console limits logins).
+remote access. Role: Administrator on the one site. **Prefer an API key on a UniFi OS console** (below: the console limits logins; with a login Lachesis reuses its session so that rarely matters).
 
 **An API key has the permissions of the account that created it.** On UniFi OS Server there is no read-only key: the limited
 administrator cannot create one (`CODE_UNAUTHORIZED`) and the owner cannot create one for it (`CODE_OPERATION_FORBIDDEN`). A key
@@ -87,10 +87,30 @@ Sessions and logins:
   `ErrBusy` with the controller's `Retry-After` (seconds; default 60; clamped to 300). **A UniFi OS console limits logins**: on UniFi OS Server 5.1.42
   four logins in quick succession were accepted and the fifth was answered **429 `AUTHENTICATION_FAILED_LIMIT_REACHED`** ("You've reached the login
   attempt limit") with **no `Retry-After`**, and the limit also counts logins that succeeded; it cleared after roughly a minute without attempts
-  (polling every 10 seconds kept it shut). Lachesis opens a session, and so logs in, for each operation (a probe, a read, each step of a plan), so a busy
-  console login runs into it: use an API key. The first `AuthFailed` or `Busy` login is latched
+  (polling every 10 seconds kept it shut). The first `AuthFailed` or `Busy` login is latched
   for the rest of the session: every later call returns it without contacting the controller, so a wrong password costs one failed
   login, not one per call.
+- **Session reuse (UniFi OS console, username and password only).** Before this, Lachesis opened a session, and so signed in, for each
+  operation (a probe, a read, each step of a plan), and a burst of operations ran into the limit above. Now the core keeps the console's session
+  cookie and anti-forgery token **in memory** (`adapter.SessionStore`, `Deps.Sessions`) and the next operation on the same server uses it:
+  ten operations in a row are one login (the lab check: a burst of 12 reads in 13 seconds on UniFi OS Server 5.1.42 was one login and no failure, where
+  the same burst without reuse failed from the sixth operation on). The session is closed without a logout, because it is shared.
+  The entry is **dropped** at the earliest of: the console's own stated end (the cookie's Max-Age or Expires, the token's `exp`; an end in the past, negative,
+  or more than 24 hours away is ignored as broken or hostile) and 90 minutes;
+  a refused session (401, or the console's own 403; **not** the 401 `api.err.NoSiteContext` an unknown site gets, which says nothing about the session): drop it, sign in once and retry that request once, never a loop (a second refusal fails the
+  operation and drops the entry); a change of the credentials (including a rotated secret behind an `env://` or `file://` reference), the endpoint,
+  the TLS settings, the transport or the controller settings; the server's removal; the server being paused for a refused sign-in; and the process
+  ending. One entry per server, a fixed total. Concurrent operations wait for one sign-in. A rotated anti-forgery token is written back to the entry.
+- **A login limit is not a refusal.** A 429 at login sets a per-server "limited until" (the `Retry-After` when the console gives one, otherwise 60 s,
+  never more than 5 minutes). Until then every operation on that server fails at once with `ErrBusy` and one message ("the console is limiting
+  logins ...", with the time left as `Retry-After`), **without calling the console's login**; the server's status shows the message once, the
+  background probe skips the server until the hold ends, and neither pauses the server or counts as a refused sign-in (that is only a wrong password,
+  `ErrAuthFailed`). The hold belongs to the credentials and connection settings it was set for: **a changed credential may try at once** (that is one attempt, held again if the console still says 429), and an edit of the server (endpoint, TLS, transport, settings), a credential change made through the API, or its removal clears it. The first login after the hold ends is a normal one.
+  A sign-in that is under way when its caller gives up (a cancelled request) is finished and kept, so the next operation uses it; if the server is edited or removed meanwhile, its result is thrown away and nothing is stored under the old settings.
+- **Network Server (classic) login: unchanged.** Its `/api/login` answers a wrong password with 400 and has not been shown to be limited: the only
+  observation of a login limit is on a UniFi OS console, the simulator available for this check is a console, and nothing in the code or the recorded
+  Network Server fixtures (10.6.109) shows a limit or a Retry-After. A Network Server keeps one login per session and logs out when it closes. If a
+  Network Server is found to limit logins, the same store can serve it by passing `Deps.Sessions` to its client.
 - A session logs in at most **twice** (the first login and one renewal after the controller drops the session; a 401 means the
   request was not processed, so it is retried once). After that the session is `AuthFailed`.
 - **Console login and CSRF (observed):** `POST /api/auth/login` with `{"username","password","remember"}` (the console's own UI sends
@@ -109,7 +129,8 @@ Sessions and logins:
   if it is printable ASCII of at most 512 characters. Cookies and the key go only to the configured base URL; redirects are not followed.
 - A refusal to a logged-in account (no permission) is `ErrAuthFailed`.
 
-Credentials, cookies, CSRF tokens and API keys live inside the session and are dropped on `Close`; they never reach a log,
+Credentials and API keys live inside the session and are dropped on `Close`. The console's cookie and token live in the core's in-memory session store
+(an opaque value that prints `[redacted]` and is zeroed when dropped) until one of the drops above, and in a private copy inside an operation that uses them; they never reach a log,
 an error, `Native` or the audit trail. Text from the controller is never echoed: only its short error code
 (`api.err.InvalidDHCPRange`) is shown.
 
@@ -149,7 +170,7 @@ Warnings per mode (what a probe says so the operator is not misled):
 |---|---|
 | Network Server, local account | the gateway warning, when it applies |
 | UniFi OS, API key or console login | "validated on UniFi OS Server 5.1.42 (Network 10.5.67) ...; a UniFi gateway or hardware console, other roles (for example Site Admin) and other versions are not validated", and the gateway warning |
-| UniFi OS, console login only | also: "a UniFi OS console limits logins (about four a minute; the fifth is answered 429) ... use an API key" |
+| UniFi OS, console login only | also: "a UniFi OS console limits logins (about four a minute; the fifth is answered 429). Lachesis keeps the console session between operations and backs off when it is limited; an API key avoids logins altogether" |
 | a read-only account (any mode) | the write capabilities are unavailable, reason "the account's role on this site (readonly) cannot change settings" |
 
 Capabilities do not differ between the modes: all of `scopes.read`, `leases.read`, `reservations.read`, `reservations.write`, `pools.write`

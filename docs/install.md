@@ -385,6 +385,23 @@ existing hashes are upgraded at the next successful sign-in.
 
 Anything a role may not do answers **403**, never an empty list; no session answers **401**.
 
+### 7.4c Leases, VLANs and groups
+
+**Leases** in the top navigation reads the leases of every scope on every server in one place. Choose **Group by**: VLAN, Group, Server or
+Scope (the choice is in the address, so a view can be linked). Each section shows its scope and server counts, the active leases and the
+pool use where the servers report them. Sections start closed; opening one lists its leases in one table with the same text and state
+filters as a scope page, and **Show more** goes on until the last page. A scope in two groups is listed under both. "No VLAN" and
+"Ungrouped" hold the rest. Servers that Lachesis has not read yet are named at the top with the reason; servers that were skipped or slow
+while leases were read are listed above the table, with **Include it anyway** for one that did not answer its last check.
+
+A scope shows its VLAN either as "reported by the server" (read-only; today the UniFi adapter reports it) or as "assigned", a note an
+operator keeps in Lachesis. **Organise scopes** (`/leases/scopes`) lists scopes across servers with filters, row checkboxes and "select all
+matching" (at most 1,000 at once); for the selection it sets or clears the assigned VLAN and adds or removes a group, after one
+confirmation that states the count. **Groups** (`/leases/groups`) creates, renames, describes and deletes groups and shows each group's
+members, including any whose subnet its server no longer has ("not present"). The scope page shows the VLAN and groups and lets an
+operator change them. None of this is written to a DHCP server. Changing VLANs and groups needs the capability `groups.write` (operators and
+administrators); a viewer sees everything and has no change controls.
+
 ### 7.4a Approvals queue and the approval webhook
 
 Servers that require approval put their plans in the **Approvals** queue (administrators see a count in the

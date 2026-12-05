@@ -89,11 +89,19 @@ row and its owner's role is at least the role in its row.
 | `approvals.read` | `read` | administrator | `GET /api/approvals` |
 | `audit.read` | `read` | administrator | `GET /api/audit` |
 | `settings.read` | `read` | administrator | `GET /api/settings`, `GET /api/enrichment/config` |
+| `groups.write` | `read` and `plan` | operator | create, rename and delete scope groups; `POST /api/scopes/assign` (VLANs and group membership). Lachesis's own records only: nothing is written to a DHCP server |
 | `mcp.invoke` | `read` | any | `POST /mcp` (each tool then needs its own capability, see `docs/mcp.md`) |
 
-Scope by scope: `read` opens every capability above that lists only `read` (and `plans.create_from_drift`
-together with `plan`), `plan` opens `plans.create`, `apply` opens `plans.apply` and `servers.write`. The
+Scope by scope: `read` opens every capability above that lists only `read` (and `plans.create_from_drift` and
+`groups.write` together with `plan`), `plan` opens `plans.create`, `apply` opens `plans.apply` and `servers.write`. The
 scopes are independent: `apply` does not imply `plan`, and `plan` does not imply `read`.
+
+`groups.write` needs `read` and `plan`, not `apply`. The `apply` scope is the one that lets a token make a change take
+effect on a DHCP server (`plans.apply`) or change how Lachesis is connected to them (`servers.write`); a group or a VLAN
+assignment does neither, so a token that may only prepare changes (`plan`) may organise scopes, and nothing about a
+DHCP server is reachable through it. `read` is needed as well because an assignment names scopes the caller must be able to
+see. A viewer, or a token owned by a viewer, gets `403` (`forbidden`); a token without `read` and `plan` gets
+`403 missing_scope`.
 
 (Not to be confused with the DHCP server capabilities such as `scopes.read` and `leases.read` that
 `/api/servers` reports: those say what a server's adapter can do.)
@@ -153,6 +161,57 @@ at most 64 KiB.
 Reads are served from a cache that every answer describes in `meta` (age, source); `refresh=1` forces a new
 read for operators and administrators and is ignored for viewers. Every read is rate limited per caller
 (`429` with `Retry-After`).
+
+## Scopes, groups and leases across servers
+
+Leases are otherwise read one scope at a time. These routes read across servers and add two records of Lachesis's
+own (never written to a DHCP server; scope data stays live on the servers): an **assigned VLAN** for a scope whose
+server reports none, and named **scope groups**. A scope is named by its server and subnet. Its **`scope_key`** is an
+opaque, URL-safe string for that pair: take it from `GET /api/scopes` (or from any scope in a response) and pass it
+back, never build one. A record for a subnet its server no longer has is kept and shown as `not_present`; it is never
+applied to another subnet. Removing a server removes its records.
+
+**The VLAN of a scope** is `vlan` (1 to 4094, absent when none is known) with `vlan_source`: `server` (the DHCP server
+reports it; read-only, and it wins) or `assigned` (an operator set it). `groups` is the list of group ids the scope is in.
+These four fields (`scope_key`, `vlan`, `vlan_source`, `groups`) are on every scope: in `GET /api/scopes`, in
+`GET /api/servers/{id}/scopes`, in `GET /api/servers/{id}/scopes/{scope}` and on every row of `GET /api/leases`.
+A `scope_key` is exactly the string the API issued: any other spelling (line breaks, altered trailing bits) is `400`, or a problem on the field in an assignment.
+Which adapters report a VLAN: today UniFi (the network's VLAN id); no other adapter does, and none is guessed.
+
+| Route | Capability | What it does |
+|---|---|---|
+| `GET /api/scopes` | `inventory.read` | every scope of the servers the caller may use: `items` (`scope_key`, `server_id`, `server`, `scope_id`, `name`, `subnet`, `family`, `disabled`, `vlan`, `vlan_source`, `groups`, `leases_active`, `leases_total`, `fill`), `total`, `limit`, `next_cursor`, `servers` (per server: `status` `read` or `not_read`, `reason`, `message`, `scopes`, `total`, `truncated`, `checked_at`), `checked_at`, `age_seconds`. Query: `q` (name, subnet or server text), `server` (repeatable), `vlan`, `group`, `ungrouped=1`, `no_vlan=1` (all combine; `vlan` with `no_vlan`, or `group` with `ungrouped`, is `400`), `limit` (default 100, at most 1000), `cursor`. Ordered by server name, subnet, scope id. |
+| `GET /api/scope-groups` | `inventory.read` | `groups` (`id`, `name`, `description`, `created_by`, `created_at`, `updated_at`, `members`, `server_count`, `not_present`, `unchecked`) and `max_groups` (200). Counts cover only the servers the caller may use. `not_present` is how many members the inventory says their server no longer has; `unchecked` how many sit on a server it has not read. |
+| `GET /api/scope-groups/{id}` | `inventory.read` | the group (as above) and its members `items` (`server_id`, `server`, `subnet`, `scope_key`, `scope_id` and `scope` when present, `presence` `present`, `not_present` or `unknown`, `added_by`, `added_at`), `servers`, `limit`, `next_cursor`. Query `limit`, `cursor`. |
+| `POST /api/scope-groups` | `groups.write` | `{name, description}` creates a group: `201`. The name is 1 to 64 characters and unique ignoring case (Unicode simple case folding), the description at most 200; control, invisible (zero-width, fillers) and direction-changing characters are refused in both; at most 200 groups (`409 group_limit`). `422` with `problems` for a bad or taken name. |
+| `PATCH /api/scope-groups/{id}` | `groups.write` | `{name?, description?}`; absent fields keep their value. A token limited to some servers gets `403 server_not_allowed` when the group has any member on a server outside its list. |
+| `DELETE /api/scope-groups/{id}` | `groups.write` | removes the group and its membership records (`members_removed`, counting only servers the caller may use); no scope or server is touched. A token limited to some servers gets `403 server_not_allowed` (the same answer whatever the number of members elsewhere, nothing changed) when the group has any member on a server outside its list. |
+| `POST /api/scopes/assign` | `groups.write` | `{scopes: [scope_key, ...], set_vlan, add_groups: [id, ...], remove_groups: [id, ...]}`: `set_vlan` absent leaves the VLAN alone, `null` clears the assigned one, a whole number 1 to 4094 sets it. At most 1,000 scopes (body at most 256 KiB), 50 groups each way. One transaction and one audit entry (`scope.assign`: the counts and the before and after of the first 20 scopes). Answer `{scopes, vlan_set, vlan_cleared, groups_added, groups_removed}`; a scope already in the state asked for counts nothing. **Any bad part rejects the whole request and changes nothing**: `422` with `problems` naming the field (`scopes[3]`, `set_vlan`, `add_groups`) for a malformed key, a server that does not exist, an unknown group, a VLAN out of range or not a number, a group both added and removed, nothing to change, and a VLAN set on a scope whose server reports one (the problem names the scope and its VLAN; this uses the inventory snapshot, up to about 5 minutes old and skipped for a server it has not read, and the server's own value is the one shown anyway), and adding to a group or setting a VLAN on a scope the inventory has not seen on that server (`scopes[i]`: "Not seen on this server yet; open the server or try again shortly."; the last known scopes of a server that is now unreachable still count). Removing from a group and clearing a VLAN are never refused for that reason, so records of a scope that has gone can be cleaned up. A group holds at most 5,000 scopes (`409 group_full`); two requests that meet on the same records are serialised and a lost race is `409 busy` with `Retry-After` (nothing changed); `403 server_not_allowed` when a key names a server the caller's token may not use. |
+| `GET /api/leases` | `inventory.read` | the leases of a selection of scopes across servers. Exactly one selector: `vlan`, `group`, `server`, `scope_key`, `no_vlan=1` or `ungrouped=1` (otherwise `400`). Also `q` (the table filter), `state`, `limit` (at least 25: a smaller value is raised to 25 and the answer's `limit` says so), `cursor`, `refresh`, `include_down` (repeatable), `all=1`. Answer `items` (`server_id`, `server`, `scope_id`, `scope`, `subnet`, `scope_key`, `vlan`, `vlan_source`, `ip`, `hw_addr`, `client_id`, `hostname`, `state`, `starts`, `ends`), `limit`, `next_cursor`, `servers` (the search status rows: `status` `ok`, `partial`, `error` or `skipped`, `reason`, `matches`, `truncated`, `meta`), `complete`, `max_servers`. |
+
+**How the leases are read.** `GET /api/leases` is built on the search fan-out: every server gets its first wait (3 s, 10 s
+through a relay) so a slow server is reported `slow` and does not hold the page up; a server whose last probe says it is down is
+skipped with its `reason` unless asked for (`include_down`, `all=1`); each server answers on its own deadline and its own
+failures. It reads, per server it asks, the two lists every other read uses and caches (the scope list and all leases), never
+one read per scope. **One request asks at most 20 servers (`max_servers`), so at most 40 cached list reads** against the
+DHCP servers, charged to the caller's own upstream budget (burst 120) next to one read of the read budget. With 100 servers a
+selection that spans all of them takes five requests, each going on where the previous stopped: rows are ordered by server name,
+then subnet, then address, so the cursor is simply a position in that order and a page needs only the servers from there on. A
+page can therefore hold fewer than `limit` rows and still carry `next_cursor`: follow it until it is absent. The cursor does not
+list servers, so a server that drops out between pages changes nothing for the others; it is reported (or skipped) in the page
+that would have asked it. A group or VLAN selector asks only the servers the shared inventory says hold a selected scope (servers
+the inventory has not read yet are asked), and the selection itself is always decided on each asked server's live scope list.
+
+**The inventory behind `GET /api/scopes`** is the snapshot the nearly-full check keeps (`GET /api/nearly-full`, unchanged): one
+pass at a time, on its own read budget (never the caller's), at most 50 servers per pass, results good for five minutes, with
+`checked_at` and `age_seconds` on every answer. A request only reads the snapshot, so it never spends more of the caller's budget
+than one read; a server not read yet is `not_read` with a `reason` (`not_read_yet`, `queued`, `unreachable`, `sign_in_refused`,
+`no_read_capability`, `error`) and is never waited on beyond a short first wait. A server's scopes are kept up to 2,000 (`truncated`
+says when more exist). `leases_active` and `leases_total` come from the lease list; `fill` is present for the scopes whose pool use
+the pass worked out (see `GET /api/nearly-full`; at most 20 scopes per server), absent otherwise.
+
+A token limited to some servers sees only those servers in every answer: scopes, `servers`, group member counts and detail,
+leases. Naming a scope of another server in an assignment, or selecting its leases, is `403 server_not_allowed`.
 
 ## The plan, approve, apply path
 

@@ -1,22 +1,29 @@
 # Ubiquiti EdgeRouter (EdgeOS) adapter
 
-The built-in DHCP server of Ubiquiti EdgeRouters (EdgeOS 2.x, the Vyatta-derived firmware). Vendor id `edgeos`.
+The built-in DHCP server of Ubiquiti EdgeRouters (EdgeOS 2.x and 3.x, the Vyatta-derived firmware). Vendor id `edgeos`.
 DHCPv4 only (EdgeOS's `dhcpv6-server` is a different tree and is not covered).
 
-> **Status: not validated on real firmware.** EdgeOS has no documented API. Everything below is derived from
-> community documentation and client code (sources S1 to S9), and **no fixture in this repository was recorded
-> from a device**: they are hand-built from the documented shapes and labelled `SYNTHETIC` (the file's
-> `description`, `testdata/README.md`, this page). Section "API facts and their evidence" lists every endpoint,
-> field and status code the adapter relies on, which sources agree, and which are inferred. Live validation on
-> a non-production EdgeRouter is a tracked follow-up; until it is done, treat every write as
-> experimental. A write the adapter cannot confirm is never reported as a success (see "Writes").
+> **Status: experimental. Reads are field-checked on EdgeOS 3.0.1; writes are not validated on any firmware.**
+> EdgeOS has no documented API. The facts below were derived from community documentation and client code (sources S1 to S9),
+> and **no fixture in this repository was recorded from a device**: they are hand-built from the documented shapes and labelled
+> `SYNTHETIC` (the file's `description`, `testdata/README.md`, this page). Section "API facts and their evidence" lists every
+> endpoint, field and status code the adapter relies on, which sources agree, and which are inferred.
 >
-> **EdgeOS 3.x (3.0.0, 3.0.1) is unvalidated** (tracked as an open validation task). Nothing in the adapter refuses a firmware version; an unknown or newer
-> release is a probe warning (see "Firmware versions"). No document found describes a change to the web API or to commit-confirm in 3.x,
-> and none of this was checked on hardware (F39).
+> What a field report (2026-12, one deployment) has checked:
 >
-> The **SSH transport** (`transport: ssh`) is also **experimental and not validated on EdgeOS**: its protocol was exercised only
-> against a VyOS simulator, which is a sibling system, not EdgeOS (F27 to F38 say which facts were observed there and which are inferred).
+> - **Reads, on EdgeOS 3.0.1**: on one EdgeRouter 12, over the web transport (HTTPS, pinned certificate, through an edge relay) with an
+>   operator-level user, the probe works (it reports 3.0.1, with warnings only, and the ISC backend), and the scopes, static mappings
+>   (reservations) and leases Lachesis reads match the router's own CLI. The probe also succeeded, read-only, on several dozen routers running
+>   EdgeOS 3.0.1 and 2.0.3; for 2.0.3 that is probe-level evidence only.
+> - **Not checked**: no write was attempted on any firmware. Creating, changing or deleting a static mapping, an address range or an
+>   option (`batch.json`, commit, save) is **not validated**, so treat every write as experimental and check it on the router. A write the
+>   adapter cannot confirm is never reported as a success (see "Writes"). Write validation is still open.
+> - The **SSH transport** (`transport: ssh`) is **not validated** on EdgeOS: it was not exercised in the field report, and its protocol was
+>   exercised only against a VyOS simulator, which is a sibling system, not EdgeOS (F27 to F38 say which facts were observed there and which
+>   are inferred).
+>
+> Nothing in the adapter refuses a firmware version; an unknown or newer release is a probe warning (see "Firmware versions"). See
+> "Field notes" for the details of the report.
 
 ## Sources
 
@@ -114,10 +121,11 @@ Connection settings:
   (S1, S2). The release is read from `v<release>` (`2.0.9-beta.3`), `Details["product"]`/`["model"]` from the first two parts,
   `Details["firmware"]` is the full string. An endpoint whose `sys_info` is not that JSON, or whose version does not start
   with `Edge`, is reported `OK=false` with every capability unavailable and the reason (not an error).
-  A 1.x release, a release newer than 2.x (3.0.0, 3.0.1: unvalidated), or a version string of another shape, adds a warning: the shapes are documented for 2.x. A version is never a refusal (see "Firmware versions").
+  A 1.x release, a release newer than 2.x (3.x: reads are field-checked on 3.0.1 only, writes are not validated), or a version string of another shape, adds a warning: the shapes are documented for 2.x. A version is never a refusal (see "Firmware versions").
 - **The DHCP server**: `Details["dhcp_backend"]` is `isc` or `dnsmasq` (`use-dnsmasq`), `Details["dhcp_server"]`
   `enabled`/`disabled` (`service dhcp-server disabled true`; the scopes are then shown as disabled).
-- **Experimental**: until that validation is done, the first warning is `EXPERIMENTAL: ...`, `Details["status"]` is `experimental` and the
+- **Experimental**: until writes are validated, the first warning is `EXPERIMENTAL: ...` (reads are field-checked on EdgeOS 3.0.1 only; writes
+  and the SSH transport are not validated on any firmware; check every write on the router), `Details["status"]` is `experimental` and the
   adapter's description says so.
 - **Skip-verify**: a warning when the server's TLS settings switch verification off.
 - **Failover**: `Details["failover"] = "isc"`, `Details["failover_partner_check"] = "not enforced"`, `ProbeResult.Failover`
@@ -304,14 +312,32 @@ a commit-confirm. The result's `Native` says `commit_confirm: left pending | con
 
 No code path refuses a firmware version. The web probe refuses only a device that is not EdgeOS at all (no `sys_info`, or a software string that does
 not start with `Edge`); the SSH probe the same with `show version`. An unparsable version, a 1.x release, and now any release newer than 2.x
-(3.0.0, 3.0.1) are **warnings** and the capabilities are unchanged. Session handling has no version logic either: the login, cookies and CSRF handling are
+(3.x) are **warnings** and the capabilities are unchanged. Session handling has no version logic either: the login, cookies and CSRF handling are
 the documented 2.x shapes, and a 3.x device that answers differently fails the same checks a broken device would (a login that is not a 303 with
 cookies is `ErrAuthFailed`/`ErrUnreachable`, a non-JSON answer is "not the EdgeOS API"), with a message, not a version refusal.
 
-**EdgeOS 3.0.1 is unvalidated (tracked as an open validation task).** What the sources say about 3.x (S12 to S14): 3.0.0 is dated 2025-07-29 and 3.0.1 2025-10-30 (ER-X family at least),
+**EdgeOS 3.0.1: reads are field-checked, writes are not validated** (see "Field notes"). What the sources say about 3.x (S12 to S14): 3.0.0 is dated 2025-07-29 and 3.0.1 2025-10-30 (ER-X family at least),
 with a redesigned web interface, WireGuard and opt-in analytics. **None describes a change to `/api/edge/*`, the login, the CSRF token or `commit-confirm`.**
-Absence of a documented change is not evidence of no change: it is unverified on hardware (F39).
+Absence of a documented change is not evidence of no change. The field report confirms the login, the cookies and the reads on 3.0.1; the batch write, the commit and the save, and `commit-confirm`, remain unverified on hardware (F39).
 
+
+## Field notes
+
+Reported from one field deployment (2026-12). These are observations, not guarantees; each is marked as such, and none concerns a write.
+
+- **Reads on EdgeOS 3.0.1** (reported from one field deployment, 2026-12): on one EdgeRouter 12 over the web transport (HTTPS, pinned certificate,
+  through an edge relay) with an operator-level user, the probe reports 3.0.1, with warnings only and the ISC backend, and the scopes, static
+  mappings (reservations) and leases that Lachesis reads match the router's own CLI. No write was attempted.
+- **Probes on many routers** (reported from one field deployment, 2026-12): the probe succeeded, read-only, on several dozen routers running EdgeOS 3.0.1 and
+  2.0.3. That is probe-level evidence only for 2.0.3.
+- **Login cookies** (reported from one field deployment, 2026-12): the web login sets three cookies: `PHPSESSID`, `X-CSRF-TOKEN` and a third
+  session cookie whose exact name was not reported. The adapter keeps every non-empty cookie of the login answer, so it does not depend on the name.
+- **Password rule** (reported from one field deployment, 2026-12): EdgeOS 3 refuses a password without a non-alphanumeric character. Keep that in
+  mind when you create the account Lachesis uses.
+- **Operator accounts and SSH** (reported from one field deployment, 2026-12): an operator-level user's SSH session closes right after
+  authentication (no shell), so the SSH transport needs an admin-level user. The SSH transport itself was not exercised.
+- **Still open**: write validation (static mappings, ranges and options through `batch.json`, commit and save, and the SSH transport's
+  commit-confirm) on any firmware is not done and remains open.
 
 ## Quirks
 
@@ -336,20 +362,20 @@ real device.
 
 | # | Fact the adapter relies on | Evidence | Status |
 |---|---|---|---|
-| F1 | `POST /` with form `username`, `password`; `303` + cookies = success; `200` + login form = failure | S1, S2, S3 (code), S4/S5/S6 (post the form to `/`) | Multi |
+| F1 | `POST /` with form `username`, `password`; `303` + cookies = success; `200` + login form = failure | S1, S2, S3 (code), S4/S5/S6 (post the form to `/`) | Multi; the login works on 3.0.1 (field report, 2026-12) |
 | F2 | the failure page contains "The username or password you entered is incorrect" (the adapter does **not** depend on the text) | S1, S2, S3 | Multi (unused) |
-| F3 | session cookie name | `PHPSESSID` (S1, S2); `beaker.session.id` (S5) | **Conflict**: the adapter takes any non-CSRF cookie |
-| F4 | login sets cookie `X-CSRF-TOKEN`; non-GET requests send the same value in header `X-CSRF-TOKEN` | S2 (doc), S3, S4, S5 (code) | Multi |
+| F3 | session cookie name | `PHPSESSID` (S1, S2); `beaker.session.id` (S5) | **Conflict**: the adapter takes any non-CSRF cookie; on 3.0.1 the login sets `PHPSESSID`, `X-CSRF-TOKEN` and a third session cookie (see "Field notes") |
+| F4 | login sets cookie `X-CSRF-TOKEN`; non-GET requests send the same value in header `X-CSRF-TOKEN` | S2 (doc), S3, S4, S5 (code) | Multi; the cookie is set at login on 3.0.1 (field report); the header on a write is not confirmed |
 | F5 | session lifetime 15 minutes, refreshed by every request | 15 min: S1; 1440 s (24 min): S2 | **Conflict** (immaterial: the adapter logs in again on expiry) |
 | F6 | how an expired session is answered (401/403/redirect/HTML) | none | **Inferred** (all handled alike) |
 | F7 | `GET /logout` ends the session | S2, S3 | Multi |
-| F8 | `GET /api/edge/get.json` answers `{"success": true, "GET": {...config...}, "SESSION_ID": "..."}` | S1 (config + SESSION_ID), S4 (struct), S5 (`success`, `GET`) | Multi |
-| F9 | `service.dhcp-server`: `disabled`, `hostfile-update`, `use-dnsmasq` (text), `shared-network-name.<N>.authoritative`, `.subnet.<CIDR>.{default-router, dns-server[], domain-name, lease, start.<A>.stop, static-mapping.<name>.{ip-address, mac-address}}` | S4 (real capture); CLI names of `static-mapping`, `ip-address`, `use-dnsmasq enable`, `hostfile-update` in S7 | Single (shape), Multi (names) |
+| F8 | `GET /api/edge/get.json` answers `{"success": true, "GET": {...config...}, "SESSION_ID": "..."}` | S1 (config + SESSION_ID), S4 (struct), S5 (`success`, `GET`) | Multi; read confirmed on 3.0.1 (field report, 2026-12) |
+| F9 | `service.dhcp-server`: `disabled`, `hostfile-update`, `use-dnsmasq` (text), `shared-network-name.<N>.authoritative`, `.subnet.<CIDR>.{default-router, dns-server[], domain-name, lease, start.<A>.stop, static-mapping.<name>.{ip-address, mac-address}}` | S4 (real capture); CLI names of `static-mapping`, `ip-address`, `use-dnsmasq enable`, `hostfile-update` in S7 | Single (shape), Multi (names); read confirmed on 3.0.1 (field report, 2026-12) |
 | F10 | subnet node names may have host bits set | S4 (a /22 subnet named by the router's address in a real capture), S7 (the same pattern in CLI examples) | Multi |
 | F11 | `ntp-server`, `exclude`, `disable` (flag), `failover` nodes and their JSON shape | the issue text and Vyatta-family knowledge; S9 for `failover` | **Inferred** |
-| F12 | `GET /api/edge/data.json?data=dhcp_leases` answers `{"success": "1", "output": {"dhcp-server-leases": {<network>: {<ip>: {expiration, pool, mac, client-hostname}} \| ""}}}` | S1, S2 (shape and example), S3 (typed class), S5, S6 (script reads these fields) | Multi |
+| F12 | `GET /api/edge/data.json?data=dhcp_leases` answers `{"success": "1", "output": {"dhcp-server-leases": {<network>: {<ip>: {expiration, pool, mac, client-hostname}} \| ""}}}` | S1, S2 (shape and example), S3 (typed class), S5, S6 (script reads these fields) | Multi; read confirmed on 3.0.1 (field report, 2026-12) |
 | F13 | `expiration` format `YYYY/MM/DD HH:mm:ss`; its time zone | format: S2; zone: none | Single / **Inferred (UTC)** |
-| F14 | `data=sys_info` answers `output.sw_ver` like `EdgeRouter.ER-e300.v2.0.9-beta.3.5296219.200507.1538` | S1, S2 (the same example), S5 (calls it) | Single (one example) |
+| F14 | `data=sys_info` answers `output.sw_ver` like `EdgeRouter.ER-e300.v2.0.9-beta.3.5296219.200507.1538` | S1, S2 (the same example), S5 (calls it) | Single (one example); read confirmed on 3.0.1 (field report, 2026-12) |
 | F15 | `data=dhcp_stats` | S1, S2, S3, S5 | Multi (**not used**) |
 | F16 | `POST /api/edge/batch.json` with `SET` / `DELETE` (and `GET`) objects; answer members `SET`/`DELETE`, `COMMIT`, `SAVE`, `SESSION_ID`, `success`; status members `{"failure": "0", "success": "1"}` | S2 (both examples and the field tables), S1 (SET example), S3 (code posts it) | Single (S1 copies S2) |
 | F17 | the batch commits **and saves** in the same request (COMMIT and SAVE appear in answers to a request with only SET or DELETE) | S1, S2 examples only; no prose | **Inferred** from the examples |
@@ -374,6 +400,6 @@ real device.
 | F36 | a rejected `set`/`delete` or a failed commit has a non-zero exit status and/or the words "failed", "invalid", "not valid" or "error" in its output | none observed (the adapter checks both, and is conservative: either one is a failure) | **Inferred** |
 | F37 | a commit that failed may still leave the reboot timer armed, and may have applied part of the change | S10 (one report) | Single / **Inferred** for EdgeOS |
 | F38 | the login shell of the admin account is `vbash`, and exec requests are accepted for it | VyOS simulator (`$SHELL` is `/bin/vbash`, S16) | **Inferred** for EdgeOS |
-| F39 | EdgeOS 3.0.0 and 3.0.1 keep the 2.x web API, login, CSRF token and commit-confirm unchanged | S12 to S14 mention a new UI and WireGuard and no API change; absence of evidence only | **Inferred**, unverified on hardware |
+| F39 | EdgeOS 3.0.0 and 3.0.1 keep the 2.x web API, login, CSRF token and commit-confirm unchanged | S12 to S14 mention a new UI and WireGuard and no API change; absence of evidence only | **Partly confirmed for 3.0.1**: login, cookies and reads work (field report, 2026-12); writes and `commit-confirm` unverified on hardware |
 | F40 | the router's SSH server offers key-exchange, cipher and host-key algorithms the Go library accepts by default (not SHA-1-only `ssh-rsa`) | none | **Inferred** |
 
