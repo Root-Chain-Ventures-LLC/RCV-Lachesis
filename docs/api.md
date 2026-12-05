@@ -192,7 +192,12 @@ Which adapters report a VLAN: today UniFi (the network's VLAN id); no other adap
 **How the leases are read.** `GET /api/leases` is built on the search fan-out: every server gets its first wait (3 s, 10 s
 through a relay) so a slow server is reported `slow` and does not hold the page up; a server whose last probe says it is down is
 skipped with its `reason` unless asked for (`include_down`, `all=1`); each server answers on its own deadline and its own
-failures. It reads, per server it asks, the two lists every other read uses and caches (the scope list and all leases), never
+failures. A server that read nothing because every read of it was refused with `server_busy` (it, or the relay in front of it, was taking no more sessions just
+then) keeps `status` `error` and `error_code` `server_busy`, and also carries `reason` `busy`, so a client can tell it from a real
+error and ask again in a few seconds; the same holds for search rows. Through a Seshat relay the reads of one process wait for a
+relay slot (the `relay_max_sessions` setting) instead of asking for more sessions than the relay allows; a server still waiting
+when its first wait ends is `slow`, and its read goes on (the time limit of a read does not run while it waits, up to a cap after which the read is
+reported busy). It reads, per server it asks, the two lists every other read uses and caches (the scope list and all leases), never
 one read per scope. **One request asks at most 20 servers (`max_servers`), so at most 40 cached list reads** against the
 DHCP servers, charged to the caller's own upstream budget (burst 120) next to one read of the read budget. With 100 servers a
 selection that spans all of them takes five requests, each going on where the previous stopped: rows are ordered by server name,

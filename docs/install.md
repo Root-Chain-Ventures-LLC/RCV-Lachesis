@@ -38,6 +38,7 @@ usually change:
 | `LACHESIS_MCP_ENABLED`, `LACHESIS_MCP_RATE_TOKEN` | MCP for AI agents, off by default. `true` serves it at `/mcp` for API tokens with the `read` scope (cookies are not accepted there, and a request that carries an `Origin` must carry this Lachesis's own, so web pages cannot reach it); the rate is messages per minute per token. A token with the `plan` or `apply` scope whose owner is an operator or administrator can also plan and apply changes through the MCP write tools (`plan_reservation`, `plan_pool_change`, `plan_option_change`, `get_plan`, `apply_plan`); they go through the same plan engine, approval rules and limits as the REST API, a token can never approve a plan, and (as over REST) any apply-scoped operator can apply any ready plan on servers in the token's allow-list. A request is capped at 64 KiB and JSON-RPC batches are refused. The 403 (not allowed) and 429 (rate limited) answers of MCP travel inside JSON-RPC errors (`-32030`, `-32029` and, for a busy server, `-32031`, with the HTTP status in the error data) over HTTP 200, so a proxy or monitor sees them as successful requests; only authentication failures (401, 403 `missing_scope`, `bad_origin`) and oversized or batched bodies use HTTP status codes. A local agent that speaks stdio runs `lachesis mcp --stdio --token-file PATH --url https://lachesis.example.com` (the token file must be mode 0600). |
 | `LACHESIS_MCP_OAUTH_DCR`, `LACHESIS_MCP_OAUTH_ACCESS_MINUTES`, `LACHESIS_MCP_OAUTH_REFRESH_DAYS` | OAuth 2.1 for MCP clients (served only with MCP on). A client such as an AI assistant registers itself at `/oauth/register` and sends a person to a consent screen in Lachesis; by default (`approve`) a new client waits on the Tokens page for an administrator, `open` approves it at once and `off` refuses registration. Access tokens last 60 minutes by default and refresh tokens 30 days (each refresh replaces the refresh token; one used twice revokes the grant). The discovery documents are `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`: a reverse proxy must pass them, `/oauth/*` and `/mcp` through to Lachesis. Redirect URIs are https, or http to `localhost`, `127.0.0.1` or `[::1]` only (the three are different hosts; any port). A refresh token used twice revokes the grant, so a client must not send two refreshes at once. API tokens keep working next to it. |
 | `LACHESIS_MCP_OAUTH_CIMD` | Client ID Metadata Documents, **off by default**: let an application identify itself with the https address of a small JSON document it publishes (the way the current MCP specification prefers) instead of registering. `approve` fetches the document through the egress guard (https on port 443, no redirect, 8 KiB, five seconds; private, loopback and every other special-purpose address are always refused, whatever `LACHESIS_EGRESS_ALLOW` says) and the application then waits on the Tokens page for an administrator, which shows where it comes from; `open` approves it as soon as the document is valid. The consent screen always shows the address the application comes from, apart from the name it gives itself, and never loads its logo. Turning it off stops new sign-ins of such applications; existing grants keep working until revoked. |
+| `LACHESIS_RELAY_MAX_SESSIONS` | How many connections Lachesis holds through a Seshat edge relay at once, per relay client and per edge (1 to 64, default 2, the relay's own default). Match the relay's own limit (section 7.4d). Also a setting on the Settings page (Network egress); a change applies at once, to connections already held too. |
 | `LACHESIS_PROBE_INTERVAL_MINUTES`, `LACHESIS_DRIFT_CHECK_INTERVAL_MINUTES`, `LACHESIS_METRICS_ENABLED`, `LACHESIS_METRICS_TOKEN_FILE` | Background checks and Prometheus metrics (section 7.4b). All four can also be set on the Settings page, group Monitoring; setting the variable locks the setting there. |
 | `LACHESIS_SECRET_REF_DIRS`, `LACHESIS_SECRET_REF_ENV_PREFIX` | Which `file://` and `env://` secret references may resolve (section 8). Unset, file references are off and env references need the `LACHESIS_REF_` prefix. |
 
@@ -192,6 +193,14 @@ curl -fsS http://127.0.0.1:8080/api/ready
 
 `migrate` runs the new version's migrations first; `app` is recreated when it has finished. To move to a
 version without changing `compose.yaml`, set `LACHESIS_VERSION=<version>` in `.env` before `docker compose pull`.
+
+**On Kubernetes or any other orchestrator, keep that order yourself.** Run the one-shot `lachesis migrate` (the
+owner connection) to completion with the new image first, and only then roll the application to the new image.
+The application role cannot apply migrations, so an application of the new version that starts before the
+migration has finished stops at once with "the database schema is older than this version of Lachesis; run
+`lachesis migrate` with the owner role" and serves nothing: changing the Deployment first is an outage for as
+long as the migration step is missing. A release that has a migration says so under "On upgrade" in
+the changelog.
 
 ### Before you upgrade
 
@@ -402,6 +411,33 @@ members, including any whose subnet its server no longer has ("not present"). Th
 operator change them. None of this is written to a DHCP server. Changing VLANs and groups needs the capability `groups.write` (operators and
 administrators); a viewer sees everything and has no change controls.
 
+### 7.4d Servers behind a Seshat edge relay
+
+A server whose transport is "Seshat edge" is reached through a relay: every connection Lachesis makes to it is one relay session,
+and Seshat limits how many sessions one integration client may hold at once (2 by default) and how many streams one edge may carry.
+Lachesis keeps within that itself. One gate for the whole process gives each relayed connection a slot of its relay client (the
+Seshat address and the token) and a slot of its edge before it asks the relay, so a page that reads many servers at once, the
+background checks and a plan apply share the same allowance and wait their turn instead of being refused. A connection that
+declared a write (a plan apply) goes ahead of reads that are waiting. Servers reached directly never wait for it.
+
+Set **Connections through a Seshat edge relay** (`relay_max_sessions`, or `LACHESIS_RELAY_MAX_SESSIONS`) to the limit the relay
+really has. The default is 2. If you raised `limits.edge.relay.tcp.concurrent` for the integration client in Seshat, set the same
+number here; with more than the relay allows, the relay refuses some sessions anyway. Lachesis then asks again up to three times
+(after the relay's `Retry-After`, or 1, 2 and 4 seconds) and a read that is still refused is shown as **busy**, not as an error:
+the Leases and search pages list such servers on their own line ("N servers were busy and were not read"), with **Read again**,
+and read them once more by themselves after a few seconds. With the default, reads through a relay are slower but complete.
+The limit of time for a read does not run while it only waits for a slot, up to a cap (a page's read gives up and is reported busy after
+about 30 seconds of waiting beyond its limit, and a server still waiting when the page's first wait ends is shown as slow while its read
+goes on), so ordinary queueing is not reported as a failed server.
+
+**Changes across several servers.** A plan or an apply that touches several servers behind the same relay (a primary and its failover
+partners) keeps one connection open per server, so it needs at least that many: with `relay_max_sessions` 1 a failover pair behind one
+relay cannot be planned or applied, and Lachesis says so at once, before anything is written ("This change involves 2 servers behind the
+same relay, but Lachesis may hold only 1 relay connections at once. Raise ... to at least 2."). Such changes also run one at a time.
+Writes go ahead of waiting reads; a read that has waited 10 seconds is served in arrival order.
+Two gauges show whether the limit is what holds reads back: `lachesis_relay_slots_in_use{key_kind}` and
+`lachesis_relay_waiting{key_kind}` (`key_kind` is `client` or `edge`; no address, edge id or token is ever a label).
+
 ### 7.4a Approvals queue and the approval webhook
 
 Servers that require approval put their plans in the **Approvals** queue (administrators see a count in the
@@ -476,7 +512,7 @@ scrape_configs:
 Series (labels are only those shown; no addresses, user names or token ids): `lachesis_build_info{version,commit}`,
 `lachesis_server_reachable{server}`, `lachesis_server_last_probe_age_seconds{server}`, `lachesis_server_probe_stale{server}`, `lachesis_server_background_paused{server}`,
 `lachesis_plans{status}`, `lachesis_drift_pair_state{pair,state}`, `lachesis_drift_pair_differences{pair}`,
-`lachesis_background_last_run_timestamp_seconds{loop}`, `lachesis_http_requests_total{route,class}` and
+`lachesis_background_last_run_timestamp_seconds{loop}`, `lachesis_relay_slots_in_use{key_kind}`, `lachesis_relay_waiting{key_kind}`, `lachesis_relay_slot_limit`, `lachesis_http_requests_total{route,class}` and
 `lachesis_http_request_duration_seconds{route,class}`. Server and pair labels are the server names you chose. A
 useful alert: `lachesis_server_probe_stale == 1`, or `time() - lachesis_background_last_run_timestamp_seconds{loop="probe"} > 900`.
 Only failed requests count against the per-address limit (20, then one every 3 seconds), so a client sharing the scraper's address cannot lock the scraper out; at most four scrapes run at once. Keep the scrape interval at 15 s or more.

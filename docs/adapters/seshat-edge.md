@@ -72,7 +72,7 @@ own message or response body are never repeated.
 | `write_not_allowed` (403) | the edge accepts read sessions only; set `read+write`, then plan the change again (nothing was written) | invalid input |
 | `dial_failed` (502, `error.fields.class`) | the edge could not connect: `refused` (not listening), `timeout`, `unreachable` (no route) | unreachable |
 | `relay_timeout` (504) | the edge did not open the connection in time | unreachable |
-| `limit_exceeded` (429) | one retry after `Retry-After` (at most 10 s), then busy; nothing was written | busy |
+| `limit_exceeded` (429) | up to three attempts in all, after `Retry-After` (at most 10 s) or 1 s, 2 s, inside the caller's deadline and holding no slot while waiting; then busy; nothing was written. Lachesis's own relay gate (`relay_max_sessions`, default 2) keeps it from asking for more sessions than the relay allows, so this happens only when another client shares the edge or the setting is above the relay's cap | busy |
 | 401 | Seshat did not accept the token | auth failed |
 | `capability_missing`, `out_of_scope` (403) | the client lacks `edge.relay.tcp`, or the edge is not in its scope | auth failed |
 | 404 | Seshat does not know the edge id | invalid input |
