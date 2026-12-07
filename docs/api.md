@@ -215,6 +215,41 @@ than one read; a server not read yet is `not_read` with a `reason` (`not_read_ye
 says when more exist). `leases_active` and `leases_total` come from the lease list; `fill` is present for the scopes whose pool use
 the pass worked out (see `GET /api/nearly-full`; at most 20 scopes per server), absent otherwise.
 
+### Servers that look a lease up but cannot list leases
+
+Some DHCP servers find a lease when asked for one address, MAC, client id or host name and have no "all leases"
+(ISC Stork is one). Their adapter reports the capability `leases.search` without `leases.read`; a server that
+reports both is listed as always (**list wins**: it is never asked to search). Such a server is **lookup only**:
+
+- **Search** (`GET /api/search`) asks it with the text, one upstream call per search and server, through the same cache,
+  limits, first wait and status rows as every other server. It takes a **full IP address, a full MAC address (6 octets), a
+  client id (7 or more octets) or a host name**. A text it cannot take (an address or a MAC that is only a start, a text
+  of fewer than 2 characters, a partial host name the vendor will not match) is **not an error and not "no match"**: its row
+  in `servers` carries `reason` `lookup_too_broad` (`status` `partial`, or `skipped` when nothing else of the server was
+  searched) and the answer is `complete: false`. Its reservations are searched as for every server.
+- **`GET /api/servers/{id}/scopes/{scope}/leases`** answers `200` with `lookup_only: true` and `capability: "leases.search"`.
+  With `q` (a full address, MAC, client id or host name) `items` are the leases the lookup finds in that scope (`total`, paging
+  and `state` as usual); a `q` the lookup cannot take is `422` with code `lookup_too_broad`, and one with spaces or control characters is `422` `invalid_input`. A zone on an address and one trailing dot on a host name are dropped. A lookup returns at most 100 leases: `truncated: true` says there were more (narrow the text), and a search row says `truncated` the same way. A lookup that finds nothing is remembered for a few seconds only, so a new lease shows quickly. Without `q` `items` is `[]` and
+  means "nothing was asked": **never read an empty list with `lookup_only` as "no leases"**. The CSV export of such a server
+  is `422` `lookup_only` unless `q` is given.
+- **`GET /api/leases`** (and its selectors) lists none of its leases: the server is in `servers` with `status` `skipped`
+  and `reason` `lookup_only`, and `complete` is `false`.
+- **Counts and pool use** come from the statistics the server itself reports (`model.ScopeStats`: addresses in the pools,
+  assigned, declined, each optional, with the time they were collected). In `GET /api/servers/{id}/scopes/{scope}`:
+  `lookup_only`, `capability`, `stats` (`pool_addresses`, `assigned`, `declined`, `collected_at`), `counts.leases_active`
+  (assigned), `counts.leases_total` (assigned plus declined, present only when both are reported), `counts.free`
+  (pool size less used), and `fill` with `source: "reported"` and `collected_at`. A figure the server did not report is
+  **absent, never 0**, and a negative figure is treated as not reported. **Reported pool use is not the listed definition:**
+  it is the server's assigned plus declined count against the pool size it reports (the pools of the scope when it reports
+  none, IPv4 only), held to that size (a note on the scope says when the server reports more than the pools hold), with
+  reservations not added; sums and percentages are computed without overflow. The address bar draws the pools, the
+  reservations and the exclusions; every other pool address is a cell's `unknown` (in a pool, use not known), **never
+  `free`**, and **which addresses are free is not known**, so there is no free-address list or "next free address" for such a
+  scope (`notes` says so). `counts.free` is the figure the reported statistics give, not a count of cells.
+- **`GET /api/scopes`** carries on each such scope `lookup_only: true`, `stats_at` and the reported `leases_active`,
+  `leases_total` and `fill`; **`GET /api/nearly-full`** checks it from the reported statistics (no lease and no reservation
+  read) and leaves a scope without usable statistics out (`not_checked` or `partial` with the reason).
+
 A token limited to some servers sees only those servers in every answer: scopes, `servers`, group member counts and detail,
 leases. Naming a scope of another server in an assignment, or selecting its leases, is `403 server_not_allowed`.
 

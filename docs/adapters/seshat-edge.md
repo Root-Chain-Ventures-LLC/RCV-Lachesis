@@ -91,6 +91,42 @@ refusal, the bytes in each direction and the duration. It holds no token and no 
 token is recorded as `secret.set` / `secret.delete` with the field name only, and a change to the transport is
 listed in `server.update`. Seshat audits the same sessions independently on its side.
 
+## When a relayed read fails
+
+A relayed read that stops part-way through a large answer leaves two traces, and neither contains an address,
+a token or any of the answer.
+
+**The audit record.** List a server's relay sessions with
+`GET /api/audit?action=relay.session&server=<server id>`; the answer's list is `entries`. For a session that
+was opened, `details` holds:
+
+| field | meaning |
+|---|---|
+| `outcome`, `code` | `ok`; or `error` with code `stream_error` (the stream broke: a reset or an abrupt end); or `refused` with the relay's code |
+| `bytes_in` | how much of the answer arrived before the stream ended: the bytes the server sent that Lachesis read |
+| `bytes_out` | how much Lachesis sent |
+| `duration_ms` | how long the session lasted |
+| `closed_by` | `remote` when an end of stream or an error was read before Lachesis closed the stream, `local` when Lachesis closed it first |
+
+An end of stream is not counted as a failure, because a server may close a connection for ordinary reasons (an
+HTTP answer with `Connection: close`). So a stream cut short by something in the path can still be recorded as
+`ok`; look at `closed_by` and `bytes_in`. A read that always stops after the same number of bytes (for example
+about 1 MiB) with `closed_by: remote` points at a size limit in a reverse proxy in front of the relay console (a
+request or response body limit), not at the DHCP server.
+
+**The log.** A relayed stream that ended with outcome `error` or `refused` writes one warn line,
+`relay session failed`, with `server` (id), `intent`, `outcome`, `code`, `closed_by`, `bytes_in`, `bytes_out` and
+`duration_ms`. A background check follows the audit rule: at most one line an hour per server.
+
+For a Windows server the WinRM client adds its own warn line when an exchange fails at the transport level
+(`winrm: exchange failed`): `action` (the WS-Management call: Create, Command, Receive, Send, Signal or Delete),
+`step` (`connect`, `tls_handshake`, `write_request`, `read_header`, `read_body`), `class` (`end_of_stream`,
+`unexpected_end_of_stream`, `connection_reset`, `timeout`, `cancelled`, `size_limit`, `tls` or `other`),
+`body_bytes` (the answer's body read so far), `conn_bytes` (bytes read on the connection in all), `request_bytes`
+and `duration_ms`. An `unexpected_end_of_stream` at `read_body` means the answer's body ended before its declared
+length. A WS-Management fault other than an operation timeout logs `winrm: wsman fault` with `action`, `code`
+and `subcode`. A call the caller cancelled is logged at debug level only.
+
 ## Limits
 
 - The stream has no half-close (Seshat's relay has none): closing it ends the session. Read and write deadlines

@@ -83,8 +83,8 @@ that changes nothing); a tool that is not read-only sends `readOnlyHint: false`,
 | `list_servers` | yes | no | the servers you may use, their capabilities and which tools work for each (start here) |
 | `get_server` | yes | no | one server: vendor, failover state, last probe |
 | `list_scopes` | yes | no | scopes (subnets) of a server with pools and exclusions |
-| `get_scope` | yes | no | one scope: pools, options, failover relationship, counts |
-| `search_leases` | yes | no | leases and reservations by MAC, IP, prefix or host name prefix |
+| `get_scope` | yes | no | one scope: pools, options, failover relationship, counts (for a lookup-only server: `lookup_only`, the server's own `stats` and `fill`) |
+| `search_leases` | yes | no | leases and reservations by MAC, IP, prefix or host name prefix (a lookup-only server takes a full address, MAC or host name) |
 | `list_reservations` | yes | no | reservations of a scope, filtered and paged |
 | `find_free_ip` | yes | no | IPv4 addresses nothing uses (not held for you) |
 | `check_conflicts` | yes | no | duplicate IPs and MACs, partners that disagree |
@@ -96,6 +96,15 @@ that changes nothing); a tool that is not read-only sends `readOnlyHint: false`,
 | `plan_option_change` | **no** | no | same, for an option |
 | `get_plan` | yes | no | one plan and its result |
 | `apply_plan` | **no** | **yes** | applies an existing plan to the DHCP servers |
+
+**Servers that look a lease up but cannot list leases** (capability `leases.search` without `leases.read`, for example one
+managed through ISC Stork) work with `search_leases`, which asks them with the query (one upstream call per search): a full IP
+address, a full MAC, a client id or a host name. A text they cannot take is reported in `servers` and `servers_not_searched` as
+`lookup_too_broad`, never as "no match". `get_scope` returns their own pool statistics (`lookup_only`, `stats`, `fill`). The
+tools that need every lease (`find_free_ip`, and the lease part of `check_conflicts`) say "this server answers lookups only" and
+do not guess which addresses are free; `lookup_device` and `scope_arp_conflicts` work from the reservations and the network
+facts and show no lease for such a server. A server that can list leases is always
+listed, whatever else it reports.
 
 A tool that only reads is `readOnlyHint: true`. The plan tools are not read-only because they store a plan
 and an audit record, even though they change no DHCP server.

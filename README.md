@@ -105,7 +105,7 @@ Upgrade one release at a time when you can.
 [`docs/README.md`](docs/README.md) indexes the operator documentation: [installing and upgrading](docs/install.md)
 (master key, reverse proxy, sign-in, roles, API tokens, database roles, audit retention) and one guide per adapter:
 [Kea](docs/adapters/kea.md), [Windows](docs/adapters/windows.md), [VyOS](docs/adapters/vyos.md),
-[UniFi](docs/adapters/unifi.md) and [EdgeRouter](docs/adapters/edgeos.md) (experimental: reads are field-checked on EdgeOS 3.0.1; writes and the SSH transport are not validated).
+[UniFi](docs/adapters/unifi.md), [Stork](docs/adapters/stork.md) (read-only: the Kea servers an ISC Stork server manages) and [EdgeRouter](docs/adapters/edgeos.md) (experimental: reads are field-checked on EdgeOS 3.0.1; writes and the SSH transport are not validated).
 
 ## Reporting problems
 

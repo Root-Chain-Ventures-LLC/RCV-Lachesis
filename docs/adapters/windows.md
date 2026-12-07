@@ -8,7 +8,8 @@ IPv4 only (DHCPv6 scopes are not read or written).
 Lachesis connects to **WinRM over HTTPS** (default port 5986) and speaks the **PowerShell Remoting Protocol** (PSRP)
 inside WS-Management SOAP, with **NTLM** authentication (Kerberos is a later addition). The endpoint on the server
 form is the host name, with the port when it is not 5986: `dhcp.example.com` or `dhcp.example.com:5986`. Plain
-`http://` (5985) is refused: the credentials never travel unprotected.
+`http://` (5985) is refused: the credentials never travel unprotected. Lachesis speaks WinRM over HTTPS only; it does
+not use WinRM over HTTP with NTLM message encryption, so a check made over that path does not exercise the same route.
 
 - Every connection goes through the egress guard of the core; the adapter has no dialer or HTTP client of its own.
   The server certificate is verified by default with the per-server TLS settings of the core: system roots, a
