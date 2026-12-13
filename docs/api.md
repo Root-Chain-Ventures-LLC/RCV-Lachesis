@@ -246,6 +246,11 @@ reports both is listed as always (**list wins**: it is never asked to search). S
   reservations and the exclusions; every other pool address is a cell's `unknown` (in a pool, use not known), **never
   `free`**, and **which addresses are free is not known**, so there is no free-address list or "next free address" for such a
   scope (`notes` says so). `counts.free` is the figure the reported statistics give, not a count of cells.
+- **Served by.** A scope carries `served_by`, an optional list of at most 16 short labels (at most 128 characters each) that the adapter
+  supplies for the hosts or daemons serving it; it is absent when the adapter says nothing (every adapter but Stork today). It is returned by
+  the scope routes (`GET /api/servers/{id}/scopes`, `.../scopes/{scope}`), `GET /api/scopes` and the MCP scope tools (marked untrusted). A lease
+  returned by a lookup may carry `answered_by` (the host that answered, when the server says). Both are readings: they never take part in
+  comparing scopes or in plans.
 - **`GET /api/scopes`** carries on each such scope `lookup_only: true`, `stats_at` and the reported `leases_active`,
   `leases_total` and `fill`; **`GET /api/nearly-full`** checks it from the reported statistics (no lease and no reservation
   read) and leaves a scope without usable statistics out (`not_checked` or `partial` with the reason).

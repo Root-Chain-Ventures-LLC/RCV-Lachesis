@@ -323,7 +323,9 @@ jobs:
           jq -r '.assets[].name' release.json | sort > anon-names.txt
           (cd assets && printf '%s\n' * | sort) | diff - anon-names.txt || { echo "::error::published assets differ from the verified assets"; exit 1; }
           while read -r name; do
-            curl -fsSL --retry 3 -o "anon/$name" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name"
+            # A fresh release can answer an anonymous download with 403 (or 404) for a few seconds: wait for the asset
+            # to become reachable (about a minute, any error), then compare bytes as before.
+            curl -fsSL --retry 12 --retry-all-errors --retry-delay 5 -o "anon/$name" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name"
             cmp "anon/$name" "assets/$name" || { echo "::error::anonymous download of $name differs from the verified file"; exit 1; }
           done < anon-names.txt
           cd anon

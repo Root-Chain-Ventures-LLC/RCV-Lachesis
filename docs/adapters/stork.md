@@ -21,7 +21,7 @@ availability pair of Kea servers (HA state is read loosely and was never seen wi
 | Pool use (`Stats`) | Kea's statistics as Stork collects them: addresses in the pools, addresses assigned (declined ones **not** included), addresses declined, and when Stork collected them |
 | Reservations | Stork hosts of the subnet that have an identifier `hw-address`, `client-id` or `duid` and an IPv4 address reservation |
 | Leases | **Lookup only** (see below). There is no list of leases. |
-| Which daemons serve a scope | Vendor facts only (`Native`), shown nowhere else |
+| Which daemons serve a scope | `ServedBy` (`served_by`): one label per serving Kea daemon, `host (daemon, Kea version)` such as `kea1 (dhcp4, Kea 3.2.1)`; parts Stork does not give are left out. Stork 1.9 names the machine in the subnet (`machineHostname`, else `machineAddress`); Stork 2.5 and later nest daemons under machines, so the host comes from the machine (`hostname`, else the daemons' `machineLabel`, else its address) and the daemon from `daemonId`. When the machines cannot be read the label falls back to Stork's own daemon label or app name. Cleaned like all server text, at most 16 labels per scope, shown on the scope page, the server page and the Organise scopes list. The daemon ids and Kea subnet ids stay in the vendor facts. |
 
 Not shown: leases as a list, DHCPv6, subnet options inherited from the shared network or the global level (only the subnet's own `option-data`),
 pool-level options, reservations by `flex-id` or another identifier (left out, and counted in the probe), reservation options, Stork's own
@@ -36,6 +36,7 @@ than 3 characters, or without a dot) as *too broad* **without calling Stork**; t
 address or MAC". An address, MAC or client id is sent as typed in canonical form (MAC lower case with colons; a client id as lower case hex with
 colons). A lease is assigned to the scope whose subnet contains its address; a lease in no listed subnet is dropped. Kea's state 0 is `active`,
 1 `declined`, 2 `expired`; a state Kea does not define is shown as `expired` (the raw value is kept in the vendor facts and counted); the lease ends at `cltt + valid lifetime`, and has no end when the lifetime is missing, 0 or Kea's infinite `0xFFFFFFFF`.
+When Stork says which Kea answered (Stork 2.x: `daemonId`, `daemonLabel`; Stork 1.x: `appId`, `appName`) the lease carries `answered_by`, labelled like a served-by label; the lookup table then shows an "Answered by" column. Without that the field is absent.
 
 ### Pool use: assigned versus declined
 
@@ -118,7 +119,8 @@ cookie is accepted, and the next required read decides.)
 |---|---|
 | Subnets read | 5000 kept, 100 per request, at most 102 requests per list (so a Stork that caps its page at 50 is still read completely); the bound is on what is kept, not on the server's `total`; a page larger than asked for, more than 5000 items or an endless list fails the read; an item that cannot be read is skipped and counted |
 | Hosts per scope | 5000, paged and bounded the same way; more fails the read of that scope |
-| Machines | 500, paged and bounded the same way |
+| Machines | 500, paged and bounded the same way; the probe lists at most 16 of them in its details, then "and N more" |
+| Served-by labels | 16 per scope, 128 characters each |
 | Daemon configurations read per session | at most 16 daemons, **each once per session**; one that cannot be read leaves its scopes without options (see below) |
 | An answer | 32 MiB, JSON nested at most 64 deep |
 | Pools / options kept per scope | 256 each |
@@ -128,7 +130,7 @@ Every text from Stork (names, host names, versions) is untrusted: control and fo
 
 ## The probe
 
-Details: Stork version, sign-in form, machines and how many are authorised, Kea DHCPv4 daemons and how many are active, Kea versions, HA states where
+Details: Stork version, sign-in form, machines and how many are authorised, Kea DHCPv4 daemons and how many are active, Kea versions, a `machine_list` (per machine: host name, authorised or not, its DHCP daemons with Kea version and whether Stork reaches them; at most 16 machines), HA states where
 Stork reports them (Stork 1.x: `GET /api/apps/{appId}/services/status`; Stork 2.x: `GET /api/daemons/{id}/services/status`; read loosely and **not tested with a real HA pair on either version**), subnets and how many have statistics, the account's groups.
 
 Warnings (never refusals; a refused sign-in, an unreadable version or an unreachable server fails the probe): a Kea daemon Stork cannot reach, is inactive or reports communication errors for;
